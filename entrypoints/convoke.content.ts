@@ -1,4 +1,7 @@
 import { gameKeyFromUrl } from "../src/shared/live-games";
+import { whenSettled } from "../src/shared/settle";
+
+const DEBUG = import.meta.env.MODE !== "prod";
 
 export default defineContentScript({
   // The whole site: SpellTable and Convoke open games from the lobby without a full page load,
@@ -36,10 +39,8 @@ export default defineContentScript({
 
     function scrape() {
       if (!currentGame()) return;
-      console.log("[Convoke] Scrape triggered");
 
       const slots = Array.from(document.querySelectorAll<HTMLElement>(".slot[data-player-name]"));
-      console.log("[Convoke] Found slots:", slots.length);
       if (slots.length === 0) return;
 
       const midX = window.innerWidth / 2;
@@ -50,27 +51,21 @@ export default defineContentScript({
       );
 
       const playerData = sorted
-        .map((slot, index) => {
+        .map((slot) => {
           const name = (slot.dataset.playerName ?? "").trim().toLowerCase();
-
-          const commanderEls = Array.from(slot.querySelectorAll(".commander-name-part"));
-          const commanders = commanderEls.map((el) => el.textContent?.trim() ?? "").filter(Boolean);
-
-          console.log(`[Convoke] Slot ${index}:`, { name, commanders });
-
+          const commanders = Array.from(slot.querySelectorAll(".commander-name-part"))
+            .map((el) => el.textContent?.trim() ?? "")
+            .filter(Boolean);
           return { name, commanders };
         })
         .filter((p) => p.name);
 
-      console.log("[Convoke] Player data:", playerData);
-
       const serialized = JSON.stringify(playerData);
-      if (serialized === lastSerialized) {
-        console.log("[Convoke] Data unchanged, skipping update");
-        return;
-      }
+      if (serialized === lastSerialized) return;
       lastSerialized = serialized;
 
+      // Log only data, never DOM elements: the console keeps whatever it logs alive (#17).
+      if (DEBUG) console.log("[Convoke] Players changed:", serialized);
       chrome.runtime.sendMessage({
         action: "UPDATE_STORAGE",
         data: { playersOnPage: playerData, url: location.href },
@@ -79,13 +74,12 @@ export default defineContentScript({
 
     scrape();
 
-    const observer = new MutationObserver(scrape);
+    // The table changes many times a second; scrape once it settles, at most every 2 s (#17).
+    const observer = new MutationObserver(whenSettled(scrape, { wait: 300, maxWait: 2000 }));
     observer.observe(document.body, { childList: true, subtree: true, characterData: true });
 
     chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
-      console.log("[Convoke] Content script received message:", message);
       if (message.action === "SCRAPE_NOW") {
-        console.log("[Convoke] Triggering manual scrape");
         lastSerialized = ""; // force re-send even if data matches last observed state
         scrape();
         sendResponse({ success: true });
