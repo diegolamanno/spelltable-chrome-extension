@@ -1,4 +1,9 @@
 import { gameKeyFromUrl } from "../src/shared/live-games";
+import { whenSettled } from "../src/shared/settle";
+
+const DEBUG = import.meta.env.MODE !== "prod";
+const NAME_SELECTOR = ".font-bold.truncate.leading-snug.text-sm";
+const COMMANDER_SELECTOR = ".text-xs.italic.text-gray-400.truncate.leading-snug.flex > div";
 
 export default defineContentScript({
   // The whole site: SpellTable and Convoke open games from the lobby without a full page load,
@@ -24,15 +29,6 @@ export default defineContentScript({
       return key;
     }
 
-    function findCommonAncestor(els: Element[]): Element | null {
-      let ancestor = els[0].parentElement;
-      while (ancestor) {
-        if (els.every((el) => ancestor!.contains(el))) return ancestor;
-        ancestor = ancestor.parentElement;
-      }
-      return null;
-    }
-
     function clockwisePos(el: Element, midX: number, midY: number): number {
       const rect = el.getBoundingClientRect();
       const isTop = rect.top + rect.height / 2 < midY;
@@ -43,77 +39,46 @@ export default defineContentScript({
       return 3; // bottom-left
     }
 
+    /** The seat around a name: the nearest ancestor (up to 6 levels) holding commanders. */
+    function seatOf(nameEl: Element): Element {
+      let container: Element = nameEl;
+      for (let i = 0; i < 6; i++) {
+        if (!container.parentElement) break;
+        container = container.parentElement;
+        if (container.querySelector(COMMANDER_SELECTOR)) return container;
+      }
+      return nameEl.parentElement?.parentElement?.parentElement ?? nameEl;
+    }
+
     function scrape() {
       if (!currentGame()) return;
-      console.log("[SpellTable] Scrape triggered");
-      const nameEls = Array.from(
-        document.querySelectorAll(".font-bold.truncate.leading-snug.text-sm")
-      );
 
-      console.log("[SpellTable] Found name elements:", nameEls.length);
+      const nameEls = Array.from(document.querySelectorAll(NAME_SELECTOR));
       if (nameEls.length === 0) return;
-
-      // Find the seat container for each player (go up several levels to find the container)
-      const seats = nameEls.map((nameEl) => {
-        // Go up the DOM tree to find a container that likely holds both name and commanders
-        // Typically this is 3-5 levels up from the name element
-        let container: Element = nameEl;
-        for (let i = 0; i < 6; i++) {
-          if (!container.parentElement) break;
-          container = container.parentElement;
-          // Check if this container has commander elements
-          const hasCommanders = container.querySelector(
-            ".text-xs.italic.text-gray-400.truncate.leading-snug.flex > div"
-          );
-          if (hasCommanders) {
-            return container;
-          }
-        }
-        // If we didn't find commanders, just use a reasonable parent level
-        return nameEl.parentElement?.parentElement?.parentElement ?? nameEl;
-      });
-      console.log("[SpellTable] Seats found:", seats.length, seats);
 
       const midX = window.innerWidth / 2;
       const midY = window.innerHeight / 2;
 
-      const sorted = [...seats].sort(
-        (a, b) => clockwisePos(a, midX, midY) - clockwisePos(b, midX, midY)
-      );
-      console.log("[SpellTable] Sorted seats:", sorted);
+      const sorted = nameEls
+        .map(seatOf)
+        .sort((a, b) => clockwisePos(a, midX, midY) - clockwisePos(b, midX, midY));
 
       const playerData = sorted
-        .map((seat, index) => {
-          const nameEl = seat.querySelector(".font-bold.truncate.leading-snug.text-sm");
-          const name = nameEl?.textContent?.trim().toLowerCase() ?? "";
-
-          const commanderEls = Array.from(
-            seat.querySelectorAll(".text-xs.italic.text-gray-400.truncate.leading-snug.flex > div")
-          );
-          const commanders = commanderEls.map((el) => el.textContent?.trim() ?? "").filter(Boolean);
-
-          console.log(`[SpellTable] Seat ${index}:`, {
-            seat,
-            nameEl,
-            name,
-            commanderEls,
-            commanders,
-          });
-
+        .map((seat) => {
+          const name = seat.querySelector(NAME_SELECTOR)?.textContent?.trim().toLowerCase() ?? "";
+          const commanders = Array.from(seat.querySelectorAll(COMMANDER_SELECTOR))
+            .map((el) => el.textContent?.trim() ?? "")
+            .filter(Boolean);
           return { name, commanders };
         })
         .filter((p) => p.name);
-      console.log("[SpellTable] Filtered player data:", playerData);
 
       const serialized = JSON.stringify(playerData);
-      console.log("[SpellTable] Player data:", playerData);
-      if (serialized === lastSerialized) {
-        console.log("[SpellTable] Data unchanged, skipping update");
-        return;
-      }
+      if (serialized === lastSerialized) return;
       lastSerialized = serialized;
 
-      console.log("[SpellTable] Sending update to background");
+      // Log only data, never DOM elements: the console keeps whatever it logs alive (#17).
+      if (DEBUG) console.log("[SpellTable] Players changed:", serialized);
       chrome.runtime.sendMessage({
         action: "UPDATE_STORAGE",
         data: { playersOnPage: playerData, url: location.href },
@@ -122,14 +87,13 @@ export default defineContentScript({
 
     scrape();
 
-    const observer = new MutationObserver(scrape);
+    // The table changes many times a second; scrape once it settles, at most every 2 s (#17).
+    const observer = new MutationObserver(whenSettled(scrape, { wait: 300, maxWait: 2000 }));
     observer.observe(document.body, { childList: true, subtree: true, characterData: true });
 
-    // Listen for manual refresh requests from popup
+    // Manual refresh from the popup (↺): scrape now, without waiting.
     chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
-      console.log("[SpellTable] Content script received message:", message);
       if (message.action === "SCRAPE_NOW") {
-        console.log("[SpellTable] Triggering manual scrape");
         lastSerialized = ""; // force re-send even if data matches last observed state
         scrape();
         sendResponse({ success: true });
