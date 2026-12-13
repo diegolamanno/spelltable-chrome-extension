@@ -1,6 +1,5 @@
+import { notionRequest } from "./notion-http";
 import { notionConfigStorage } from "./storage";
-
-const NOTION_VERSION = "2022-06-28";
 
 // Maps WIN_CONDITIONS button labels → Notion "Win Condition" select option names
 const WINCON_MAP: Record<string, string> = {
@@ -25,30 +24,21 @@ const KO_TYPE_MAP: Record<string, string> = {
 // Internal helpers
 // ---------------------------------------------------------------------------
 
-async function notionFetch(path: string, body?: object): Promise<unknown> {
+/** Reads and database queries are idempotent; creating pages is not (see notion-http.ts). */
+async function notionFetch(
+  path: string,
+  { body, idempotent }: { body?: object; idempotent: boolean }
+): Promise<unknown> {
   const cfg = await notionConfigStorage.getValue();
   if (!cfg.apiKey) throw new Error("Notion API key not configured — open extension settings.");
-
-  const res = await fetch(`https://api.notion.com/v1${path}`, {
-    method: body === undefined ? "GET" : "POST",
-    headers: {
-      Authorization: `Bearer ${cfg.apiKey}`,
-      "Notion-Version": NOTION_VERSION,
-      "Content-Type": "application/json",
-    },
-    ...(body !== undefined && { body: JSON.stringify(body) }),
-  });
-
-  if (!res.ok) {
-    const err = (await res.json()) as { message?: string };
-    throw new Error(err.message ?? `Notion API error ${res.status}`);
-  }
-
-  return res.json();
+  return notionRequest(path, { apiKey: cfg.apiKey, body, idempotent });
 }
 
 function queryDatabase(databaseId: string, filter: object) {
-  return notionFetch(`/databases/${databaseId}/query`, { filter }) as Promise<{
+  return notionFetch(`/databases/${databaseId}/query`, {
+    body: { filter },
+    idempotent: true,
+  }) as Promise<{
     results: Array<{ id: string }>;
   }>;
 }
@@ -68,7 +58,7 @@ function databaseHasProperty(dbId: string, name: string, type: string): Promise<
   let check = propertyChecks.get(key);
   if (!check) {
     check = (
-      notionFetch(`/databases/${dbId}`) as Promise<{
+      notionFetch(`/databases/${dbId}`, { idempotent: true }) as Promise<{
         properties?: Record<string, { type?: string }>;
       }>
     )
@@ -274,29 +264,32 @@ export async function createGameSeat(payload: GameSeatPayload): Promise<string> 
   const { gameId, playerId, deckId, seat, date, rawTime } = payload;
 
   const result = (await notionFetch("/pages", {
-    parent: { database_id: gameSeatsDbId },
-    properties: {
-      Name: {
-        title: [
-          { type: "text", text: { content: `Seat ${seat} - ` } },
-          { type: "mention", mention: { type: "date", date: { start: date } } },
-        ],
+    idempotent: false,
+    body: {
+      parent: { database_id: gameSeatsDbId },
+      properties: {
+        Name: {
+          title: [
+            { type: "text", text: { content: `Seat ${seat} - ` } },
+            { type: "mention", mention: { type: "date", date: { start: date } } },
+          ],
+        },
+        Game: {
+          relation: [{ id: gameId }],
+        },
+        Player: {
+          relation: [{ id: playerId }],
+        },
+        Deck: {
+          relation: [{ id: deckId }],
+        },
+        Seat: {
+          number: seat,
+        },
+        ...(rawTime !== undefined && {
+          "Raw Time": { number: rawTime },
+        }),
       },
-      Game: {
-        relation: [{ id: gameId }],
-      },
-      Player: {
-        relation: [{ id: playerId }],
-      },
-      Deck: {
-        relation: [{ id: deckId }],
-      },
-      Seat: {
-        number: seat,
-      },
-      ...(rawTime !== undefined && {
-        "Raw Time": { number: rawTime },
-      }),
     },
   })) as { id: string };
 
@@ -355,65 +348,68 @@ export async function createGame(payload: GamePayload): Promise<string> {
   const notionKoType = KO_TYPE_MAP[koType] ?? "Staggered KO";
 
   const result = (await notionFetch("/pages", {
-    parent: { database_id: gamesDbId },
-    properties: {
-      Name: {
-        title: [
-          { type: "text", text: { content: "EDH Session - " } },
-          { type: "mention", mention: { type: "date", date: { start: date } } },
-        ],
-      },
-      Date: {
-        date: { start: date },
-      },
-      Players: {
-        relation: playerIds.map((id) => ({ id })),
-      },
-      ...(winnerId && {
-        Winner: { relation: [{ id: winnerId }] },
-      }),
-      Decks: {
-        relation: deckIds.map((id) => ({ id })),
-      },
-      ...(winnerDeckId && {
-        "Winner Deck": { relation: [{ id: winnerDeckId }] },
-      }),
-      "Win Condition": {
-        select: { name: notionWincon },
-      },
-      "Type of KO": {
-        select: { name: notionKoType },
-      },
-      "Board Wipes": {
-        number: boardWipes,
-      },
-      "Game Length": {
-        number: rounds,
-      },
-      "Sol Ring": {
-        checkbox: solRing,
-      },
-      ...(payload.matchId &&
-        (await gamesSupportMatchId()) && {
-          [MATCH_ID_PROPERTY]: {
-            rich_text: [{ type: "text", text: { content: payload.matchId } }],
-          },
+    idempotent: false,
+    body: {
+      parent: { database_id: gamesDbId },
+      properties: {
+        Name: {
+          title: [
+            { type: "text", text: { content: "EDH Session - " } },
+            { type: "mention", mention: { type: "date", date: { start: date } } },
+          ],
+        },
+        Date: {
+          date: { start: date },
+        },
+        Players: {
+          relation: playerIds.map((id) => ({ id })),
+        },
+        ...(winnerId && {
+          Winner: { relation: [{ id: winnerId }] },
         }),
-      ...(firstPlayerId && {
-        "Starting Player": { relation: [{ id: firstPlayerId }] },
-      }),
-      ...(firstKillerId && {
-        "First Blood Killer": { relation: [{ id: firstKillerId }] },
-      }),
-      ...(firstKillerDeckId && {
-        "First Blood Killer Deck": { relation: [{ id: firstKillerDeckId }] },
-      }),
-      ...(firstVictimId && {
-        "First Blood Victim": { relation: [{ id: firstVictimId }] },
-      }),
-      ...(firstVictimDeckId && {
-        "First Blood Victim Deck": { relation: [{ id: firstVictimDeckId }] },
-      }),
+        Decks: {
+          relation: deckIds.map((id) => ({ id })),
+        },
+        ...(winnerDeckId && {
+          "Winner Deck": { relation: [{ id: winnerDeckId }] },
+        }),
+        "Win Condition": {
+          select: { name: notionWincon },
+        },
+        "Type of KO": {
+          select: { name: notionKoType },
+        },
+        "Board Wipes": {
+          number: boardWipes,
+        },
+        "Game Length": {
+          number: rounds,
+        },
+        "Sol Ring": {
+          checkbox: solRing,
+        },
+        ...(payload.matchId &&
+          (await gamesSupportMatchId()) && {
+            [MATCH_ID_PROPERTY]: {
+              rich_text: [{ type: "text", text: { content: payload.matchId } }],
+            },
+          }),
+        ...(firstPlayerId && {
+          "Starting Player": { relation: [{ id: firstPlayerId }] },
+        }),
+        ...(firstKillerId && {
+          "First Blood Killer": { relation: [{ id: firstKillerId }] },
+        }),
+        ...(firstKillerDeckId && {
+          "First Blood Killer Deck": { relation: [{ id: firstKillerDeckId }] },
+        }),
+        ...(firstVictimId && {
+          "First Blood Victim": { relation: [{ id: firstVictimId }] },
+        }),
+        ...(firstVictimDeckId && {
+          "First Blood Victim Deck": { relation: [{ id: firstVictimDeckId }] },
+        }),
+      },
     },
   })) as { id: string };
 
