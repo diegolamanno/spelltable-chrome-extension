@@ -15,7 +15,8 @@ export default defineConfig({
       "https://convoke.games/en/play/*",
       "https://api.notion.com/*",
     ],
-    icons: { "128": "/logo.png" },
+    // Pink cube on dev builds, so both can be loaded in Chrome and told apart at a glance.
+    icons: { "128": DEV_MODES.has(mode) ? "/logo-dev.png" : "/logo.png" },
   }),
   vite: () => ({
     plugins: [react(), tailwindcss()],
