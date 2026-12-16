@@ -168,9 +168,10 @@ The mock code only loads when `import.meta.env.MODE` is `dev` or `development`:
 - `entrypoints/convoke-bridge.content.ts`: forwards the dev-only `clear-matches` command.
 - `entrypoints/background.ts`: handles `CONVOKE_DEV_CLEAR`.
 
-To check, build prod and search the bundle. Build into a scratch folder rather than `.output/`, so your loaded extension isn't overwritten:
+To check, build prod and search the bundle. `build:check` writes to its own folder, so your loaded extension isn't overwritten:
 ```bash
-grep -c "__edhMock" .output/chrome-mv3-prod/content-scripts/convoke-network.js   # expect 0
+mise exec -- npm run build:check
+grep -c "__edhMock" .output/check/chrome-mv3-prod/content-scripts/convoke-network.js   # expect 0
 ```
 
 ---

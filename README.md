@@ -106,7 +106,7 @@ Create a Notion integration at [notion.so/my-integrations](https://www.notion.so
 
 ## Development
 
-The commands are the `scripts` in `package.json`. `dev` and `build*` run through `op run`. To build without 1Password, run `npx wxt build --mode prod` (CI does this) and enter the token in the popup under **Settings → Notion Settings**.
+The commands are the `scripts` in `package.json`. `dev` and `build*` run through `op run`. Prod builds stop with an error when the Notion token or a database ID is missing. To build without them, run `npm run build:check`: it writes to `.output/check/chrome-mv3-prod/`, so it never replaces the build you have loaded. You can load that folder and enter the token in the popup under **Settings → Notion Settings**.
 
 Dev builds (`npm run dev`, `npm run build:dev`) include a helper for testing Convoke without playing a real game: see [docs/dev/convoke-test-helper.md](docs/dev/convoke-test-helper.md).
 
